@@ -51,18 +51,11 @@ export default async function Home() {
           }),
         }}
       />
-      <p
-        style={{
-          fontSize: "0.875rem",
-          color: "var(--muted)",
-          margin: "0.5rem 0 1rem 0",
-          textAlign: "center",
-        }}
-      >
+      <TypeFight initialSeed={makeSeed()} />
+      <p className="page-note">
         A modern typing arena: a lightweight, browser-first replica inspired
         by monkey type.
       </p>
-      <TypeFight initialSeed={makeSeed()} />
     </>
   );
 }

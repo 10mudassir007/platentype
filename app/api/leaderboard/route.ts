@@ -13,6 +13,7 @@ import {
   readSessionToken,
   sessionCookie,
 } from "@/lib/server/session";
+import { scoreRun } from "@/lib/stats";
 
 const DIFFICULTIES = ["easy", "medium", "hard"];
 const MODES = ["time", "words", "quote", "zen", "custom"];
@@ -55,6 +56,23 @@ export async function POST(request: NextRequest) {
     : "easy";
   const mode = MODES.includes(String(body.mode)) ? String(body.mode) : "time";
 
+  // The score is derived here from the run's own numbers, so a request cannot
+  // simply claim one. The ceilings sit above any recorded human typing speed.
+  const count = (value: unknown, max: number) =>
+    Math.max(0, Math.min(max, Math.round(Number(value) || 0)));
+  const run = {
+    wpm: count(body.wpm, 350),
+    accuracy: count(body.accuracy, 100),
+    correctChars: count(body.correctChars, 200_000),
+    correctWords: 0,
+    duration: count(body.duration, 3600),
+  };
+  if (run.duration > 0) {
+    run.correctChars = Math.min(run.correctChars, Math.ceil((run.wpm + 1) * 5 * (run.duration + 1) / 60));
+  }
+  // Last, because it depends on the capped character count.
+  run.correctWords = count(body.correctWords, Math.ceil(run.correctChars / 2));
+
   const token = await readSessionToken();
   let user = await getUserBySession(token);
   let nextToken: string | null = null;
@@ -65,7 +83,8 @@ export async function POST(request: NextRequest) {
   }
 
   const result = await submitScore(user, {
-    ...body,
+    ...run,
+    score: scoreRun({ ...run, difficulty }),
     difficulty,
     mode,
   });

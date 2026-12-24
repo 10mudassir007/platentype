@@ -134,15 +134,15 @@ export interface ShiftCheck {
 }
 
 /**
- * Opposite-shift validation. Shift is only meaningful for characters whose
+ * Opposite-shift validation. A letter's own key event never says which shift
+ * is held, so the caller tracks the shift keys and passes the side in. Shift is only meaningful for characters whose
  * physical key sits on one hand and which require the other hand's shift.
  */
 export function oppositeShiftCheck(
   event: KeyboardEvent,
   character: string,
+  used: "left" | "right" | null,
 ): ShiftCheck {
-  const used =
-    event.location === 1 ? "left" : event.location === 2 ? "right" : null;
   if (!used || !/[A-Z]/.test(character)) {
     return { used, required: null, wrong: false };
   }

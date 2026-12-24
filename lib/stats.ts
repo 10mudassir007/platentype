@@ -90,7 +90,7 @@ export function netChars(
         wrongWords += 1;
         const c = correctInWord({ ...entry, typed });
         correct += c;
-        missed += Math.max(0, entry.word.length - c);
+        missed += Math.max(0, entry.word.length - typed.length);
       }
     } else if (isCurrent) {
       all += typed.length;

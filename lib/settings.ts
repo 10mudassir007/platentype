@@ -36,6 +36,9 @@ export type FontFamily = "jetbrains" | "berkeley" | "system";
 
 export type SpeedUnit = "wpm" | "cpm" | "wps" | "cps";
 
+/** How the arena is drawn. The typing engine is identical in both. */
+export type ViewMode = "2d" | "3d";
+
 export type CookieChoice = "unset" | "accepted" | "rejected";
 
 export interface TestSettings {
@@ -142,6 +145,7 @@ export interface TestSettings {
   showAverage: boolean;
 
   /* ── appearance ─────────────────────────────────────────────── */
+  viewMode: ViewMode;
   customBackground: string;
   randomTheme: boolean;
 
@@ -260,6 +264,10 @@ export const SPEED_UNIT_OPTIONS: { id: SpeedUnit; label: string }[] = [
   { id: "wps", label: "wps" },
   { id: "cps", label: "cps" },
 ];
+export const VIEW_OPTIONS: { id: ViewMode; label: string }[] = [
+  { id: "2d", label: "2d" },
+  { id: "3d", label: "3d" },
+];
 export const COOKIE_OPTIONS: { id: CookieChoice; label: string }[] = [
   { id: "unset", label: "unset" },
   { id: "accepted", label: "accepted" },
@@ -350,6 +358,7 @@ export const DEFAULT_SETTINGS: TestSettings = {
   graphStartZero: true,
   showAverage: true,
 
+  viewMode: "2d",
   customBackground: "",
   randomTheme: false,
 
@@ -586,6 +595,11 @@ export function sanitizeSettings(raw: unknown): TestSettings {
     graphStartZero: bool(value.graphStartZero, d.graphStartZero),
     showAverage: bool(value.showAverage, d.showAverage),
 
+    viewMode: oneOf(
+      value.viewMode,
+      VIEW_OPTIONS.map((option) => option.id),
+      d.viewMode,
+    ),
     customBackground: safeBackground(value.customBackground),
     randomTheme: bool(value.randomTheme, d.randomTheme),
 
@@ -599,6 +613,22 @@ export function sanitizeSettings(raw: unknown): TestSettings {
       d.cookies,
     ),
   };
+}
+
+/** Settings that change the words or the rules. Everything else is display. */
+const TEST_KEYS: (keyof TestSettings)[] = [
+  "mode", "duration", "wordCount", "quoteLength", "punctuation", "numbers",
+  "customText", "customOrder", "customLimit", "customWords", "customSeconds",
+  "customSections", "wordDelimiter", "removeZeroWidth", "removeFancyTypography",
+  "replaceControlChars", "replaceNewlines", "addPeriods", "difficulty", "minWpm",
+  "minAccuracy", "minBurst", "stopOnError", "deleteOnError", "confidence",
+  "freedom", "strictSpace", "oppositeShift", "quickEnd", "blindMode",
+  "language", "funbox", "lazyMode", "layout",
+];
+
+/** True when moving between two settings needs a fresh drill. */
+export function needsNewTest(from: TestSettings, to: TestSettings): boolean {
+  return TEST_KEYS.some((key) => from[key] !== to[key]);
 }
 
 export function loadSettings(): TestSettings {

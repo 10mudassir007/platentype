@@ -25,6 +25,7 @@ import {
   SPEED_UNIT_OPTIONS,
   TYPO_OPTIONS,
   TYPED_EFFECT_OPTIONS,
+  VIEW_OPTIONS,
   type TestSettings,
 } from "@/lib/settings";
 
@@ -517,6 +518,13 @@ const SECTIONS: Section[] = [
     title: "appearance",
     note: "the page behind the arena. theme lives in the top bar.",
     rows: [
+      {
+        kind: "choice",
+        key: "viewMode",
+        label: "arena view",
+        note: "2d is the drawn fighter. 3d is a sculpted one in a lit arena.",
+        options: VIEW_OPTIONS,
+      },
       {
         kind: "text",
         key: "customBackground",

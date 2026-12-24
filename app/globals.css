@@ -397,6 +397,7 @@ button {
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 50%;
+  background: transparent;
   color: var(--muted);
   cursor: pointer;
   transition:
@@ -1039,6 +1040,11 @@ button {
   font-weight: 500;
   letter-spacing: 0.006em;
   transition: color 500ms ease, opacity 200ms ease;
+}
+
+/* The queue dims with distance; nothing far away outshines the next word. */
+.word.is-upcoming {
+  color: var(--word-far-3);
 }
 
 .word.is-upcoming[data-ahead="1"] {
@@ -1708,11 +1714,6 @@ kbd {
   max-width: 48%;
 }
 
-.duel-card.is-peer {
-  border-left: 1px solid var(--line-strong);
-  padding-top: 8px;
-}
-
 .duel-card-head {
   display: flex;
   align-items: baseline;
@@ -1928,14 +1929,6 @@ kbd {
 .duel-result-line.is-win { color: var(--accent); }
 .duel-result-line.is-loss { color: var(--error); }
 .duel-result-line.is-draw { color: var(--muted); }
-
-.result-detail-line {
-  margin: 16px 0 0;
-  font-size: 11px;
-  color: var(--muted-2);
-  text-align: center;
-  word-break: break-word;
-}
 
 /* ── opponent fighter mirroring ──────────────────────────────────── */
 
@@ -4274,20 +4267,25 @@ html[data-theme="light"] kbd {
     min-width: 0;
   }
 
-  .stat-label {
+  .hud-stats {
+    gap: 14px;
+  }
+
+  .hud-stats:not(.is-bars) .stat-pill {
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 2px;
+  }
+
+  /* Four readouts fit a phone; the streak still shows in the results. */
+  .hud-stats:not(.is-bars) .stat-pill:nth-child(n + 5) {
     display: none;
   }
 
-  .hud-stats {
-    gap: 12px;
-  }
-
   .stage {
-    flex: 0 0 auto;
-    height: 52svh;
-    max-height: 540px;
+    flex: 1 1 auto;
+    height: auto;
     min-height: 340px;
-    margin-block: auto;
     border-radius: 14px;
   }
 
@@ -5505,5 +5503,310 @@ body {
     bottom: 12px;
     max-width: calc(100% - 24px);
     text-align: center;
+  }
+}
+
+/* ── view switch ────────────────────────────────────────────────── */
+
+.view-switch {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.view-switch button {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  min-width: 34px;
+  height: 28px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-numeric);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.view-switch button:hover {
+  color: var(--text-bright);
+}
+
+.view-switch button.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.view-switch button:focus-visible,
+.icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── 3D arena ───────────────────────────────────────────────────── */
+
+.arena3d {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 520ms ease;
+}
+
+.arena3d.is-ready {
+  opacity: 1;
+}
+
+/* The real floor replaces the drawn one. */
+.stage.is-3d .floor-grid,
+.stage.is-3d .strike-diamond {
+  display: none;
+}
+
+.stage.is-3d .word-line {
+  transform: translateY(-50%) perspective(1300px) rotateY(7deg);
+  transform-origin: var(--strike-x) 50%;
+}
+
+.stage.is-3d.has-rival .fighter-col-peer {
+  flex-basis: clamp(90px, 13vw, 210px);
+  min-width: 0;
+  transform: none;
+}
+
+.stage.is-3d .peer-fighter-name {
+  z-index: 5;
+  left: 24px;
+  top: 14px;
+  transform: none;
+}
+
+/* Smashed words tumble through depth instead of sliding across the page. */
+.stage.is-3d .smash {
+  perspective: 620px;
+  transform-style: preserve-3d;
+}
+
+.stage.is-3d .smash span {
+  animation-name: smash-letter-3d;
+}
+
+@keyframes smash-letter-3d {
+  0% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+  22% {
+    transform: translate3d(calc(var(--dx) * 0.3), calc(var(--dy) * 0.42), 60px)
+      rotate3d(0.4, 1, 0.2, 34deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(calc(var(--dx) * 1.7), calc(var(--dy) * 1.25), -340px)
+      rotate3d(0.7, 1, 0.3, 260deg);
+    opacity: 0;
+  }
+}
+
+.stage.is-3d .fx-heavy {
+  display: none;
+}
+
+/* ── results, second pass ───────────────────────────────────────── */
+
+.results {
+  overflow: auto;
+}
+
+.results-panel {
+  margin: auto;
+}
+
+.result-detail-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.result-detail-line b {
+  font-family: var(--font-numeric);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.missed-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.missed-keys kbd {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 34%, transparent);
+}
+
+.missed-keys kbd i {
+  margin-left: 4px;
+  font-style: normal;
+  opacity: 0.7;
+}
+
+/* Wide stages keep the fighter in view beside the numbers. */
+@media (min-width: 921px) {
+  .results {
+    justify-content: flex-end;
+    padding-right: clamp(24px, 5vw, 84px);
+    background: linear-gradient(
+      90deg,
+      transparent 8%,
+      var(--overlay-ink) 46%
+    );
+  }
+
+  .results-panel {
+    margin: auto 0;
+  }
+
+  .stage[data-finished="true"] .arena {
+    opacity: 0;
+    transition: opacity 200ms ease;
+  }
+}
+
+/* The whole result, actions included, fits a laptop stage without scrolling. */
+@media (min-width: 821px) {
+  .results-panel {
+    width: min(600px, 62%);
+    min-width: min(540px, 100%);
+    padding: 26px 32px 22px;
+  }
+
+  .result-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .result-hero .score {
+    margin: 0;
+  }
+
+  .result-hero .score-value {
+    font-size: clamp(56px, 8.6vh, 88px);
+  }
+
+  .result-graph {
+    margin-top: 16px;
+  }
+
+  .best-line {
+    margin: 12px 0 16px;
+  }
+}
+
+@media (min-width: 821px) and (max-height: 860px) {
+  .results {
+    padding-block: 12px;
+  }
+
+  .results-panel {
+    padding-block: 20px 16px;
+  }
+}
+
+/* Short windows drop the graph so the next-run button is always in view. */
+@media (min-width: 821px) and (max-height: 720px) {
+  .result-graph,
+  .result-detail-line {
+    display: none;
+  }
+
+  .result-hero .score-value {
+    font-size: 48px;
+  }
+
+  .result-grid {
+    padding-top: 12px;
+  }
+}
+
+.page-note {
+  margin: 0;
+  padding: 4px 16px 20px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+@media (max-width: 820px) {
+  .result-detail-line {
+    margin: 12px 0 0;
+  }
+
+  .missed-keys {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .view-switch {
+    padding: 2px;
+  }
+
+  .view-switch button {
+    min-width: 28px;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+
+  /* The mode bar right below already names the mode. */
+  .mode-pill {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage.is-3d .smash span {
+    animation-duration: 1ms;
+  }
+
+  .arena3d {
+    transition: none;
+  }
+}
+
+/* Touch screens have no Tab or Esc, so the key hints step aside. */
+@media (hover: none) and (pointer: coarse) {
+  .footer .shortcuts,
+  .footer .shortcut-note,
+  .result-actions kbd {
+    display: none;
+  }
+}
+
+/* Fades in late, so a cached model never flashes it. */
+.arena3d-loading {
+  position: absolute;
+  left: 24px;
+  bottom: 20px;
+  color: var(--muted);
+  font-size: 11px;
+  pointer-events: none;
+  animation: arena3d-loading 240ms ease 500ms both;
+}
+
+@keyframes arena3d-loading {
+  from {
+    opacity: 0;
   }
 }

@@ -9,7 +9,6 @@ import path from "node:path";
  * requests cannot clobber each other.
  */
 const DATA_DIR = path.join(process.cwd(), ".data");
-const DATA_FILE = path.join(DATA_DIR, "platen.json");
 
 const EMPTY = { users: {}, sessions: {}, leaderboard: [] };
 
@@ -20,13 +19,29 @@ export const SESSION_DAYS = 30;
 let cache = null;
 let writeChain = Promise.resolve();
 let writableDir = DATA_DIR;
+let probe = null;
+let loading = null;
+
+function normalize(raw) {
+  if (!raw || typeof raw !== "object") return structuredClone(EMPTY);
+  return {
+    users: raw.users && typeof raw.users === "object" ? raw.users : {},
+    sessions: raw.sessions && typeof raw.sessions === "object" ? raw.sessions : {},
+    leaderboard: Array.isArray(raw.leaderboard) ? raw.leaderboard : [],
+  };
+}
 
 /**
  * Try to write a test file to determine if DATA_DIR is writable.
  * On Vercel/serverless, the project root is read-only; fall back to /tmp.
  */
-async function ensureWritableDir() {
-  if (writableDir !== DATA_DIR) return;
+function ensureWritableDir() {
+  // Once per process: overlapping probes would rename each other's test file.
+  probe ??= probeDataDir();
+  return probe;
+}
+
+async function probeDataDir() {
   const testFile = path.join(DATA_DIR, ".write-test");
   try {
     await mkdir(DATA_DIR, { recursive: true });
@@ -42,16 +57,36 @@ async function ensureWritableDir() {
   }
 }
 
+/** Concurrent first requests share one read, so they also share one cache. */
 async function load() {
   if (cache) return cache;
+  loading ??= readStore().finally(() => {
+    loading = null;
+  });
+  const store = await loading;
+  cache ??= store;
+  return cache;
+}
+
+async function readStore() {
   await ensureWritableDir();
   const file = path.join(writableDir, "platen.json");
+  let text;
   try {
-    cache = normalize(JSON.parse(await readFile(file, "utf8")));
-  } catch {
-    cache = structuredClone(EMPTY);
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return structuredClone(EMPTY);
+    throw error;
   }
-  return cache;
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    // The next save replaces this file, so keep the damaged one for recovery.
+    await rename(file, `${file}.${Date.now()}.damaged`);
+    return structuredClone(EMPTY);
+  }
+  return normalize(raw);
 }
 
 async function persist() {

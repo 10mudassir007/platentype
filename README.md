@@ -6,6 +6,9 @@ word launches a different full-body strike — kick, cross, slap, hook, uppercut
 elbow. Text streams in from the right and is literally consumed into the fighter
 as you type.
 
+The stage has two views, **2d** and **3d**, switched from the top bar. Both run the
+same typing engine, layout and themes; only the way the fighter is drawn changes.
+
 Platen is a modern MonkeyType alternative with five drill modes, a full test-rules
 and display settings surface, custom text rules, a command line, and twelve paired
 themes — each one shipping a dark and a light variant. All text is static, local
@@ -39,6 +42,22 @@ Open <http://localhost:3000> and start typing.
 
 The mode bar sits under the top bar. Mode, variant and options are saved to
 `localStorage`, so a reload returns you to the same drill.
+
+## 2D and 3D view
+
+The **2d / 3d** switch in the top bar changes the stage at any time, even in the
+middle of a run: the text, clock and score carry on. The choice is saved, and
+`view 2d` / `view 3d` in the command line or **settings → appearance → arena view**
+do the same. 2D is the default.
+
+- **2D** is the white vector fighter.
+- **3D** is a sculpted, rigged boxer under studio lighting on a reflective floor.
+  Rim light, trim and floor lines take the theme's accent colour. The strike point
+  is pinned to the caret, so gloves and boots land on the letter at any window size.
+- three.js and the model (about 1.5 MB) load only when 3D is first opened.
+  The first visit takes a few seconds to prepare; you can type in the meantime.
+- Without WebGL the stage falls back to 2D. `prefers-reduced-motion` stills the
+  idle drift and camera movement.
 
 ## Text options
 
@@ -80,7 +99,7 @@ Press <kbd>Esc</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> to open th
 command line. Type to filter, move with <kbd>↑</kbd>/<kbd>↓</kbd>, run with
 <kbd>Enter</kbd>, close with <kbd>Esc</kbd>. Commands cover every mode and
 variant, punctuation and numbers, text rules and cleanup, all 24 themes,
-sound, restart, text editing, and finishing the current run.
+the 2D and 3D views, sound, restart, repeating the same text, text editing, and finishing the current run.
 
 ## Settings
 
@@ -98,11 +117,12 @@ line. The dialog has twelve sections:
 | **live stats** | live style (text · bars), live colour, live opacity |
 | **text display** | highlight mode (off · word · letter), typed effect (off · fade · pop), tape mode, tape margin, smooth line scroll, show all lines, max line width, font size, font family (JetBrains Mono · Berkeley Mono · system mono), use local font, keymap mode, flip test colours, colourful mode |
 | **results** | always show decimal places, typing speed unit (wpm · cpm · wps · cps), start graphs at zero, show average of last 10 |
-| **appearance** | custom background colour or gradient, random theme |
+| **appearance** | arena view (2d · 3d), custom background colour or gradient, random theme |
 | **misc** | key tips, out of focus warning, caps lock warning, ad slot, cookie preferences |
 
 Changes preview inside the dialog only. **use settings** (or
-<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) applies them and starts a fresh drill;
+<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) applies them. A fresh drill starts only when a
+changed setting affects the test itself; display settings leave the run alone.
 **cancel** or <kbd>Esc</kbd> discards the draft. **reset** restores every default
 and clears stored bests and history. **export** copies the current settings as
 JSON; **import** accepts an exported object and sanitizes it before applying.
@@ -119,9 +139,9 @@ Rules behave as follows:
 - **freedom** — backspace can reopen and delete correct words.
 - **strict space** — a leading space is typed as a character instead of ignored.
 - **opposite shift** — an uppercase letter must use the shift key on the other
-  hand.
+  hand. The wrong shift counts as an error and the letter is not entered.
 - **quick end** — the final word ends the run even when it is wrong. Without it,
-  a wrong final word in words/custom pulls more text in.
+  a wrong final word in words/custom adds one more word to finish on.
 - **blind mode** — hides error colours, typo hints and the red veil.
 
 Speed is stored as WPM. The selected unit converts it for the live HUD, score,
@@ -141,13 +161,15 @@ Difficulty multipliers: **easy 1.0**, **medium 1.2**, **hard 1.5**. Hard mode is
 worth more because it fails on the first wrong key, so accuracy tends to be
 lower. The score shows prominently in the result panel alongside WPM, and every
 finished run is submitted to the leaderboard (when signed in or playing as a
-guest).
+guest). The server works the score out again from the run's own numbers, within
+human limits, instead of trusting the one it is sent.
 
 ## Detailed statistics
 
 The result panel shows WPM, raw, WPS, CPM, CPS, accuracy, consistency, correct
-and incorrect characters, extra and missed characters, clean and wrong words,
-elapsed time, and score. The live HUD shows score, WPM, accuracy and burst. The
+and incorrect characters, extra and missed characters, clean and wrong words, best
+streak, most-missed keys, elapsed time, and score. The live HUD shows score, WPM,
+accuracy, burst and the current streak of correct keys. The
 speed unit picker in settings (wpm · cpm · wps · cps) converts the stored WPM for
 display everywhere.
 
@@ -160,14 +182,16 @@ display everywhere.
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Open the command line |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Apply the settings draft |
 | <kbd>Space</kbd> | Submit the current word and fire the finisher; inside a pipe-delimited group it types the inner space |
-| <kbd>Backspace</kbd> | Fix the current word; the clock keeps running |
-| <kbd>Enter</kbd> | Finish a zen run / replay after a finished run |
-| <kbd>N</kbd> | Replay after a finished run |
+| <kbd>Backspace</kbd> | Fix the current word, or reopen the previous one if it was wrong; the clock keeps running |
+| <kbd>Ctrl</kbd>/<kbd>Alt</kbd>+<kbd>Backspace</kbd> | Clear the current word |
+| <kbd>Enter</kbd> | Finish a zen run / new text after a finished run |
+| <kbd>N</kbd> | New text after a finished run |
+| <kbd>R</kbd> | Same text again after a finished run; practice only, not saved or ranked |
 
 Quick restart can be bound to <kbd>Tab</kbd>, <kbd>Esc</kbd>, <kbd>Enter</kbd>, or
-turned off. Opening the command line, the custom-text editor, the text-rules
-dialog or settings pauses a running test; closing it resumes the same test and
-clock.
+turned off. Opening any dialog pauses a running test; closing it resumes the same
+test and clock. Duels never pause. The replay keys wait a moment after a run ends, so
+keys still in flight cannot skip the results.
 
 ## Duel arena — local network and online multiplayer
 
@@ -240,6 +264,7 @@ no database dependency. Restarting clears in-memory duel rooms.
 | --- | --- |
 | Start | The first character starts the clock |
 | Global keys | The page captures keystrokes; no input field to click |
+| End | **words**, **quote** and **custom** runs end on the last correct letter; no closing space is needed |
 | Extra letters | Typed past the word length, counted as errors, must be deleted |
 | WPM | Net: correct characters / 5 / minutes |
 | Speed unit | Stored as WPM; displayed as wpm, cpm, wps or cps |
@@ -251,7 +276,7 @@ no database dependency. Restarting clears in-memory duel rooms.
 | Failed runs | Difficulty and minimum-rule failures are shown but never saved as a best or history entry |
 | Time / zen | The static corpus appends more text if a fast typist runs out |
 | Custom timed | Words keep coming from the same custom source until the clock stops |
-| Custom words / sections | Ends after the final generated word; the clock shows words or sections left |
+| Custom words / sections | Ends with the final generated word; the clock shows words or sections left |
 
 The caret is pinned to a strike line at the fighter's glove, and the line shifts
 left by one letter as you type. Correct letters animate out of the stream; a
@@ -261,7 +286,7 @@ average or personal-best speed — per test or reset on every word.
 
 ## The fighter
 
-Six finishers rotate one per completed word, starting with the kick so the
+Both views share the same moves and timing. Six finishers rotate one per completed word, starting with the kick so the
 variety shows up immediately:
 
 | Move | Motion |
@@ -279,6 +304,20 @@ and motion trails. The impact sound, screen shake, sparks and smashed word wait
 for the actual contact frame of the move. The face is deliberately neutral: dot
 eyes and a nose, no mouth or eyebrows.
 
+### The 3D model
+
+`public/models/fighter.glb` is built by a script, so it can be regenerated or
+restyled. Download the [Human Base Meshes](https://www.blender.org/download/demo-files/#assets)
+bundle (v1.4.1) from Blender Studio, then
+run Blender 5.2 headlessly from the project root:
+
+```bash
+blender -b --disable-autoexec human_base_meshes_bundle.blend --python tools/blender/build_fighter.py -- public/models/fighter.glb
+```
+
+The script poses, rigs and dresses the body with shorts, boots, gloves and trim. The
+base mesh is by Blender Studio and released under CC0.
+
 ## Look and feel
 
 - Twelve paired theme families: **slate** (teal), **ember** (amber), **forest**
@@ -293,7 +332,7 @@ eyes and a nose, no mouth or eyebrows.
   only stored preference, and `THEME_INIT_SCRIPT` applies it before first paint so
   the wrong background never flashes.
 - Every surface, border, button, badge and text token derives from the selected
-  theme. Only the fighter stays `--fighter-white` in every theme; light themes add
+  theme. Only the fighter stays `--fighter-white` in every theme; 2D light themes add
   a soft drop shadow so the white body still separates from the page.
 - Type split: JetBrains Mono for the word stream, Inter for UI, and tabular
   numbers for results and statistics.
@@ -335,6 +374,9 @@ eyes and a nose, no mouth or eyebrows.
 | Theme tokens per family and mode | `app/globals.css` (`html[data-theme="…"][data-scheme="…"]`) |
 | Theme families, options and init script | `lib/theme.ts` (`THEME_FAMILIES`, `THEME_OPTIONS`, `THEME_INIT_SCRIPT`) |
 | Fighter geometry / animations | `components/Fighter.tsx` |
+| 3D scene, lighting, camera, effects | `components/arena3d/ArenaScene.ts`, `components/arena3d/layout.ts` |
+| 3D poses, strike timing, rig | `components/arena3d/poses.ts`, `components/arena3d/animator.ts`, `components/arena3d/rig.ts` |
+| 3D model build | `tools/blender/build_fighter.py` |
 | Stream and typing engine | `components/TypeFight.tsx` |
 | Stats math | `lib/stats.ts` |
 | Duel WebSocket server | `server.mjs`, `server/realtime.mjs` |
@@ -388,5 +430,5 @@ npm run typecheck  # tsc --noEmit
 
 ## Stack
 
-Next.js 16 (App Router) · React 19 · TypeScript · Web Animations API · WebAudio · WebSocket (ws).
-No UI or animation libraries.
+Next.js 16 (App Router) · React 19 · TypeScript · Web Animations API · WebAudio · WebSocket (ws) ·
+three.js (3D view only, loaded on demand). No UI or animation libraries.

@@ -29,12 +29,18 @@ function audio(): AudioContext | null {
     if (!AudioCtor) return null;
     context = new AudioCtor();
   }
-  if (context.state === "suspended") void context.resume();
   return context;
 }
 
+/** Opening the audio device blocks for a moment, so do it before the first key. */
+export function warmAudio() {
+  if (enabled) audio();
+}
+
 export function primeAudio() {
-  audio();
+  if (!enabled) return;
+  const ctx = audio();
+  if (ctx?.state === "suspended") void ctx.resume();
 }
 
 export function setSoundEnabled(value: boolean) {
@@ -103,6 +109,7 @@ export function playSound(name: SoundName) {
   if (name !== "miss" && name !== "time" && !config.click) return;
   const ctx = audio();
   if (!ctx) return;
+  if (ctx.state === "suspended") void ctx.resume();
   const now = ctx.currentTime + 0.001;
 
   if (name === "jab") {

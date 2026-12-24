@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,6 +11,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import dynamic from "next/dynamic";
 
 import {
   Fighter,
@@ -26,6 +28,7 @@ import SettingsDialog from "./SettingsDialog";
 import TextRulesDialog from "./TextRulesDialog";
 import AuthDialog from "./AuthDialog";
 import LeaderboardDialog from "./LeaderboardDialog";
+import { arenaLayout, type ArenaLayout } from "./arena3d/layout";
 import {
   CUSTOM_LIMIT_OPTIONS,
   CUSTOM_ORDER_OPTIONS,
@@ -35,6 +38,7 @@ import {
   DEFAULT_SETTINGS,
   QUOTE_OPTIONS,
   TIME_OPTIONS,
+  VIEW_OPTIONS,
   WORD_OPTIONS,
   bestKeyFor,
   clearSettings,
@@ -42,6 +46,7 @@ import {
   loadSettings,
   modeLabel,
   modeSummary,
+  needsNewTest,
   saveSettings,
   sanitizeSettings,
   speedUnitLabel,
@@ -67,6 +72,7 @@ import {
   primeAudio,
   setSoundConfig,
   setSoundEnabled,
+  warmAudio,
   type SoundName,
 } from "@/lib/sfx";
 import {
@@ -94,6 +100,9 @@ import {
   type ThemeMode,
 } from "@/lib/theme";
 
+/* three.js and the model only load for players who switch to 3D. */
+const Arena3D = dynamic(() => import("./arena3d/Arena3D"), { ssr: false });
+
 type Status = "idle" | "running" | "finished";
 
 type FxKind = "hit" | "heavy" | "miss";
@@ -117,6 +126,7 @@ interface LiveStats {
   progress: number;
   burst: number;
   score: number;
+  streak: number;
 }
 
 interface Result extends RunStats {
@@ -125,6 +135,12 @@ interface Result extends RunStats {
   failed: boolean;
   failReason: string | null;
   entries: WordEntry[];
+  /** Longest run of correct keys. */
+  streak: number;
+  /** Letters missed most, worst first. */
+  missedKeys: { key: string; count: number }[];
+  /** Same text as the previous run, so it never counts as a record. */
+  repeated: boolean;
 }
 
 interface TestRecord {
@@ -135,10 +151,14 @@ interface TestRecord {
   at: number;
 }
 
+/** Keeps one character in the hidden field so phones can report a delete. */
+const SOFT_SENTINEL = "\u200b";
 const STRIKE_X = 18;
 const SOUND_KEY = "platen:sound";
 const HISTORY_KEY = "platen:history";
 const MAX_HISTORY = 10;
+/** Ignore replay keys this long after a run, while hands are still typing. */
+const REPLAY_GUARD_MS = 650;
 
 /* One finisher per completed word, cycling so every move appears early. */
 const FINISHERS: Finisher[] = [
@@ -169,6 +189,7 @@ const EMPTY_STATS: LiveStats = {
   progress: 0,
   burst: 0,
   score: 0,
+  streak: 0,
 };
 
 function makeEntries(words: string[]): WordEntry[] {
@@ -300,6 +321,32 @@ function reducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+/** Words past this distance are off screen, so they are not drawn yet. */
+const QUEUE_AHEAD = 36;
+
+/* Every key re-renders the arena; the waiting words only change on submit. */
+const QueueWord = memo(function QueueWord({
+  word,
+  ahead,
+  color,
+}: {
+  word: string;
+  /** 0 for a finished word, then 1 to 4 by distance. */
+  ahead: number;
+  color?: string;
+}) {
+  return (
+    <span
+      className={`word ${ahead === 0 ? "is-past" : "is-upcoming"}`}
+      data-ahead={ahead}
+      style={color ? { color } : undefined}
+      aria-hidden="true"
+    >
+      {word.split("").map(visibleGlyph).join("")}
+    </span>
+  );
+});
+
 function statPill(label: string, value: ReactNode, accent = false) {
   return (
     <div className={`stat-pill ${accent ? "is-accent" : ""}`}>
@@ -351,6 +398,15 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
   const duelStartedRef = useRef(0);
   const duelRaceRef = useRef<number | null>(null);
   const lastDuelStateRef = useRef(0);
+  const layout3dRef = useRef<ArenaLayout | null>(null);
+  const streakRef = useRef(0);
+  const bestStreakRef = useRef(0);
+  const missedKeysRef = useRef<Map<string, number>>(new Map());
+  const repeatedRef = useRef(false);
+  const finishedAtRef = useRef(0);
+  const shiftRef = useRef<"left" | "right" | null>(null);
+  const softInputRef = useRef("");
+  const composeLateRef = useRef(false);
 
   const [settings, setSettings] = useState<TestSettings>(DEFAULT_SETTINGS);
   const [test, setTest] = useState<TestText>(() =>
@@ -419,7 +475,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     }
   }, []);
 
-  const replay = useCallback(() => {
+  const replay = useCallback((sameText = false) => {
     if (duelRef.current.race) {
       setNotice("duel in progress — finish the race or leave the room");
       return;
@@ -436,7 +492,9 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
       const pick = pool[Math.floor(Math.random() * pool.length)] ?? pool[0];
       if (pick) applyThemeId(pick.id);
     }
-    const repeat = current.mode === "quote" && current.repeatQuotes;
+    const repeat =
+      sameText || (current.mode === "quote" && current.repeatQuotes);
+    repeatedRef.current = sameText;
     const seed = repeat ? seedRef.current : makeSeed();
     seedRef.current = seed;
     extendRef.current = 0;
@@ -464,6 +522,9 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
       lastSampleRef.current = { time: 0, correct: 0 };
       lastPaintRef.current = 0;
       warnedRef.current = false;
+      streakRef.current = 0;
+      bestStreakRef.current = 0;
+      missedKeysRef.current = new Map();
       setComposition("");
 
       statusRef.current = "idle";
@@ -590,11 +651,19 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
 
   useEffect(() => {
     const onCaps = (event: KeyboardEvent) => {
+      if (event.key === "Shift") {
+        const side = event.location === 2 ? "right" : "left";
+        if (event.type === "keydown") shiftRef.current = side;
+        else if (shiftRef.current === side) shiftRef.current = null;
+      }
       if (typeof event.getModifierState !== "function") return;
       setCapsLock(event.getModifierState("CapsLock"));
     };
     const onFocus = () => setFocused(true);
-    const onBlur = () => setFocused(false);
+    const onBlur = () => {
+      shiftRef.current = null;
+      setFocused(false);
+    };
     const onCompositionStart = () => setComposition("");
     const onCompositionUpdate = (event: CompositionEvent) =>
       setComposition(event.data ?? "");
@@ -688,6 +757,17 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
   /* The word line rides on the resting glove, so the fist always lands it. */
   const syncStrikeLine = useCallback(() => {
     const stage = stageRef.current;
+    if (settingsRef.current.viewMode === "3d") {
+      const arena = arenaRef.current;
+      if (!stage || !arena) return;
+      const width = stage.clientWidth;
+      const height = stage.clientHeight;
+      const strikeX = arena.offsetLeft + strikeOffset(settingsRef.current);
+      const layout = arenaLayout(width, height, strikeX);
+      layout3dRef.current = layout;
+      stage.style.setProperty("--strike-y", `${layout.strikeY}px`);
+      return;
+    }
     const svg = stage?.querySelector<SVGSVGElement>(
       ".fighter-col-player .fighter-svg",
     );
@@ -725,6 +805,8 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
   }, [
     alignTrack,
     syncStrikeLine,
+    settings.viewMode,
+    duel.room,
     settings.tapeMode,
     settings.tapeMargin,
     settings.maxLineWidth,
@@ -823,12 +905,12 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     );
   }, []);
 
-  const maybeExtend = useCallback((index: number) => {
+  const maybeExtend = useCallback((index: number, retry = false) => {
     const current = settingsRef.current;
     const extendable =
       current.mode === "zen" || isTimedMode(current);
-    if (!extendable) return;
-    if (index < entriesRef.current.length - 24) return;
+    if (!extendable && !retry) return;
+    if (!retry && index < entriesRef.current.length - 24) return;
     // Still static: the tail of timed and zen runs keeps going with more words
     // from the same corpus or custom source, never generated text.
     extendRef.current += 1;
@@ -836,6 +918,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
       extendTest(
         seedRef.current + extendRef.current * 7919,
         current,
+        retry ? 1 : undefined,
       ),
     );
     const next = [...entriesRef.current, ...additions];
@@ -847,6 +930,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     (seconds: number, failReason: string | null = null) => {
       if (statusRef.current !== "running") return;
       statusRef.current = "finished";
+      finishedAtRef.current = performance.now();
       setStatus("finished");
       pausedRef.current = null;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -898,6 +982,12 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
         failed,
         failReason,
         entries: entriesRef.current.map((entry) => ({ ...entry })),
+        streak: bestStreakRef.current,
+        missedKeys: [...missedKeysRef.current]
+          .map(([key, count]) => ({ key, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 5),
+        repeated: repeatedRef.current,
       };
 
       setResult(nextResult);
@@ -911,9 +1001,16 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
               recentSamples.length,
           )
         : wpm;
-      setLive({ wpm, accuracy, progress: 1, burst, score });
+      setLive({
+        wpm,
+        accuracy,
+        progress: 1,
+        burst,
+        score,
+        streak: bestStreakRef.current,
+      });
 
-      if (!failed) {
+      if (!failed && !repeatedRef.current) {
         const bestKey = bestKeyFor(settingsRef.current);
         const previous = readNumber(bestKey);
         if (wpm > previous) {
@@ -1089,6 +1186,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
             accuracy: accuracyNow,
             difficulty: currentSettings.difficulty,
           }),
+          streak: streakRef.current,
         });
 
         const losing =
@@ -1170,6 +1268,13 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
         lastRaceRef.current = 0;
         duelLockRef.current = false;
         setDuelCountdown(0);
+        // The race ran on the room's rules; hand the player their own back.
+        const own = loadSettings();
+        settingsRef.current = own;
+        setSettings(own);
+        seedRef.current = makeSeed();
+        extendRef.current = 0;
+        setTest(generateTest(seedRef.current, own));
       }
       return;
     }
@@ -1198,6 +1303,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     setSettings(merged);
     seedRef.current = race.seed;
     extendRef.current = 0;
+    repeatedRef.current = false;
     setResult(null);
     setSubmitRank(null);
     setTest(generateTest(race.seed, merged));
@@ -1278,7 +1384,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
       index: activeIndex,
       word: entry?.word ?? "",
       typed: entry && !entry.submitted ? typed : entry?.typed ?? "",
-      combo: 0,
+      combo: live.streak,
     });
   }, [
     duel.race,
@@ -1288,6 +1394,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     live.accuracy,
     live.progress,
     live.score,
+    live.streak,
     activeIndex,
     typed,
     entries,
@@ -1295,6 +1402,8 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
 
   const pauseRun = useCallback(() => {
     if (statusRef.current !== "running" || pausedRef.current !== null) return;
+    // A duel shares one clock, so a dialog can never stop it.
+    if (duelRef.current.race) return;
     pausedRef.current = performance.now();
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
@@ -1309,24 +1418,54 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
   }, []);
 
   useEffect(() => {
-    if (commandOpen || editorOpen || rulesOpen || settingsOpen) pauseRun();
+    const open =
+      commandOpen ||
+      editorOpen ||
+      rulesOpen ||
+      settingsOpen ||
+      multiplayerOpen ||
+      leaderboardOpen ||
+      authOpen;
+    if (open) pauseRun();
     else resumeRun();
-  }, [commandOpen, editorOpen, rulesOpen, settingsOpen, pauseRun, resumeRun]);
+  }, [
+    commandOpen,
+    editorOpen,
+    rulesOpen,
+    settingsOpen,
+    multiplayerOpen,
+    leaderboardOpen,
+    authOpen,
+    pauseRun,
+    resumeRun,
+  ]);
 
   const applySettings = useCallback((patch: Partial<TestSettings>) => {
-    const next = sanitizeSettings({ ...settingsRef.current, ...patch });
+    const previous = settingsRef.current;
+    const next = sanitizeSettings({ ...previous, ...patch });
+    const fresh = needsNewTest(previous, next);
+    if (duelRef.current.race) {
+      if (fresh) {
+        setNotice("the room sets the rules during a duel");
+        return;
+      }
+      // Display changes are fine mid-race, but must not save the room's rules.
+      saveSettings(sanitizeSettings({ ...loadSettings(), ...patch }));
+    } else saveSettings(next);
     settingsRef.current = next;
     setSettings(next);
-    saveSettings(next);
     setSoundConfig({
       volume: next.volume / 100,
       click: next.clickSound,
       error: next.errorSound,
       timeWarning: next.timeWarningSound,
     });
+    // Carets, colours and the 2D / 3D view apply live without costing a run.
+    if (!fresh) return;
     const seed = makeSeed();
     seedRef.current = seed;
     extendRef.current = 0;
+    repeatedRef.current = false;
     setTest(generateTest(seed, next));
   }, []);
 
@@ -1463,6 +1602,8 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     return false;
   }, []);
 
+  const submitRef = useRef<() => void>(() => {});
+
   const pushChar = useCallback(
     (char: string, shiftWrong = false) => {
       if (duelLockRef.current) return;
@@ -1488,7 +1629,17 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
       const expected = entry.word[currentTyped.length];
       const correct = !shiftWrong && expected === char;
       keysTotalRef.current += 1;
-      if (correct) keysCorrectRef.current += 1;
+      if (correct) {
+        keysCorrectRef.current += 1;
+        streakRef.current += 1;
+        bestStreakRef.current = Math.max(bestStreakRef.current, streakRef.current);
+      } else {
+        streakRef.current = 0;
+        if (expected && expected !== " ") {
+          const key = expected.toLowerCase();
+          missedKeysRef.current.set(key, (missedKeysRef.current.get(key) ?? 0) + 1);
+        }
+      }
       duelRef.current.sendKey(char, correct, activeRef.current);
 
       const point = letterPoint(Math.min(currentTyped.length, entry.word.length));
@@ -1507,6 +1658,14 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
           spawnFx(point.x, point.y, "hit");
         }, JAB_CONTACT_MS);
         timersRef.current.push(hit);
+        // A finite run ends on its last correct letter; no trailing space.
+        if (
+          nextTyped === entry.word &&
+          activeRef.current === entriesRef.current.length - 1 &&
+          runIsFinite(current)
+        ) {
+          submitRef.current();
+        }
         return;
       }
 
@@ -1523,8 +1682,10 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
         return;
       }
 
-      // Delete on error keeps a wrong key from ever entering the word.
-      if (current.deleteOnError) return;
+      // Delete on error keeps a wrong key from ever entering the word. The
+      // right letter from the wrong shift is a mistake too, but writing it
+      // would show it as correct.
+      if (current.deleteOnError || shiftWrong) return;
 
       typedRef.current = nextTyped;
       setTyped(nextTyped);
@@ -1539,7 +1700,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     ],
   );
 
-  const backspace = useCallback(() => {
+  const backspace = useCallback((wholeWord = false) => {
     if (duelLockRef.current) return;
     if (statusRef.current !== "running") return;
     const current = settingsRef.current;
@@ -1555,20 +1716,23 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     }
 
     if (typedRef.current) {
-      const next = typedRef.current.slice(0, -1);
+      const next = wholeWord ? "" : typedRef.current.slice(0, -1);
       typedRef.current = next;
       setTyped(next);
       return;
     }
 
-    // Freedom mode reopens the previous word, even when it was correct.
-    if (!current.freedom || current.confidence !== "off" || activeRef.current === 0) {
-      return;
-    }
+    // A missed word can always be reopened; freedom mode also reopens and
+    // edits words that were already correct.
+    if (current.confidence !== "off" || activeRef.current === 0) return;
     const previousIndex = activeRef.current - 1;
     const previous = entriesRef.current[previousIndex];
-    if (!previous) return;
-    const restored = previous.typed.slice(0, -1);
+    if (!previous || (previous.correct && !current.freedom)) return;
+    const restored = wholeWord
+      ? ""
+      : previous.correct
+        ? previous.typed.slice(0, -1)
+        : previous.typed;
     const nextEntries = entriesRef.current.slice();
     nextEntries[previousIndex] = {
       ...previous,
@@ -1666,7 +1830,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
         current.mode === "words" ||
         (current.mode === "custom" && current.customLimit !== "time");
       if (!exact && !current.quickEnd && extendable) {
-        maybeExtend(nextIndex);
+        maybeExtend(nextIndex, true);
         return;
       }
       // Let the final finisher reach its contact frame before the overlay.
@@ -1690,8 +1854,61 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     spawnSmash,
   ]);
 
+  submitRef.current = submitWord;
+
+  const typeSpace = useCallback(() => {
+    setLastKey(" ");
+    const entry = entriesRef.current[activeRef.current];
+    const insideGroup =
+      statusRef.current === "running" &&
+      entry &&
+      typedRef.current.length < entry.word.length &&
+      entry.word[typedRef.current.length] === " ";
+    // A pipe-delimited custom group keeps its words together, so the space
+    // between them is typed instead of submitting the entry.
+    if (insideGroup || (!typedRef.current && settingsRef.current.strictSpace)) {
+      pushChar(" ");
+    } else {
+      submitWord();
+    }
+  }, [pushChar, submitWord]);
+
+  /* Phone keyboards and dead keys never send usable keydown events. Whatever
+     the key handler did not consume lands in the hidden field instead, and the
+     difference from its last value is what the player typed. */
+  const readSoftInput = useCallback(
+    (field: HTMLInputElement, settled: boolean) => {
+      const previous = softInputRef.current;
+      const next = field.value;
+      let shared = 0;
+      while (
+        shared < previous.length &&
+        shared < next.length &&
+        previous[shared] === next[shared]
+      ) {
+        shared += 1;
+      }
+      for (let i = previous.length; i > shared; i -= 1) backspace();
+      for (const char of next.slice(shared)) {
+        if (/\s/.test(char)) typeSpace();
+        else {
+          setLastKey(char);
+          pushChar(char);
+        }
+      }
+      softInputRef.current = next;
+      if (settled || /\s$/.test(next) || statusRef.current === "finished") {
+        field.value = SOFT_SENTINEL;
+        softInputRef.current = SOFT_SENTINEL;
+      }
+    },
+    [backspace, pushChar, typeSpace],
+  );
+
   const onKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      // Desktop input methods commit once; phone keyboards stream letters.
+      composeLateRef.current = event.key === "Dead" || event.key === "Process";
       if (event.isComposing) return;
       // A child (command input, custom editor, rules dialog) handled this key.
       if (event.defaultPrevented) return;
@@ -1711,7 +1928,14 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
         openCommand();
         return;
       }
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "Backspace" && (event.ctrlKey || event.altKey || event.metaKey)) {
+        event.preventDefault();
+        backspace(true);
+        return;
+      }
+      // AltGr reports ctrl+alt but still types a character on many layouts.
+      const altGraph = event.getModifierState?.("AltGraph");
+      if (!altGraph && (event.ctrlKey || event.metaKey || event.altKey)) return;
 
       const current = settingsRef.current;
 
@@ -1749,10 +1973,12 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
           }
           return;
         }
-        if (event.key === "Enter" || event.key.toLowerCase() === "n") {
-          event.preventDefault();
-          replay();
-        }
+        const pressed = event.key.toLowerCase();
+        if (!["enter", "n", "r"].includes(pressed)) return;
+        event.preventDefault();
+        // Fast hands are still on the last word when the clock runs out.
+        if (performance.now() - finishedAtRef.current < REPLAY_GUARD_MS) return;
+        replay(pressed === "r");
         return;
       }
 
@@ -1770,8 +1996,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
 
       if (
         event.key === "Enter" &&
-        current.quickRestart === "enter" &&
-        statusRef.current === "idle"
+        current.quickRestart === "enter"
       ) {
         event.preventDefault();
         replay();
@@ -1785,22 +2010,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
       }
       if (event.key === " ") {
         event.preventDefault();
-        setLastKey(" ");
-        const entry = entriesRef.current[activeRef.current];
-        const insideGroup =
-          statusRef.current === "running" &&
-          entry &&
-          typedRef.current.length < entry.word.length &&
-          entry.word[typedRef.current.length] === " ";
-        if (insideGroup) {
-          // A pipe-delimited custom group keeps its words together, so the
-          // space between them is typed instead of submitting the entry.
-          pushChar(" ");
-        } else if (!typedRef.current && current.strictSpace) {
-          pushChar(" ");
-        } else {
-          submitWord();
-        }
+        typeSpace();
         return;
       }
       if (event.key === "Enter") return;
@@ -1813,7 +2023,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
 
       let shiftWrong = false;
       if (current.oppositeShift && /[A-Z]/.test(char)) {
-        shiftWrong = oppositeShiftCheck(event, char).wrong;
+        shiftWrong = oppositeShiftCheck(event, char, shiftRef.current).wrong;
       }
       pushChar(char, shiftWrong);
     },
@@ -1831,7 +2041,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
       replay,
       rulesOpen,
       settingsOpen,
-      submitWord,
+      typeSpace,
     ],
   );
 
@@ -1841,6 +2051,11 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     const listener = (event: KeyboardEvent) => handlerRef.current(event);
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(warmAudio, 400);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const applySound = useCallback((next: boolean) => {
@@ -1869,6 +2084,11 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     },
     [applyThemeId],
   );
+
+  const dropTo2d = useCallback(() => {
+    applySettings({ viewMode: "2d" });
+    setNotice("3d needs webgl, which this browser could not start");
+  }, [applySettings]);
 
   const focusInput = useCallback(() => {
     inputRef.current?.focus({ preventScroll: true });
@@ -2300,7 +2520,16 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
       () => applySettings({ ads: !settings.ads }),
     );
 
-    add("restart", "restart", "new text with these settings", replay);
+    add("view-2d", "view 2d", "the drawn fighter", () =>
+      applySettings({ viewMode: "2d" }),
+    );
+    add("view-3d", "view 3d", "the sculpted fighter in a lit arena", () =>
+      applySettings({ viewMode: "3d" }),
+    );
+    add("restart", "restart", "new text with these settings", () => replay());
+    add("repeat", "repeat text", "same words again, not saved as a best", () =>
+      replay(true),
+    );
     add("edit-text", "edit text", "open the custom text editor", () =>
       setEditorOpen(true),
     );
@@ -2319,34 +2548,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     openSettings,
     replay,
     resetAllSettings,
-    settings.addPeriods,
-    settings.ads,
-    settings.blindMode,
-    settings.colorfulMode,
-    settings.deleteOnError,
-    settings.flipTestColors,
-    settings.freedom,
-    settings.keyTips,
-    settings.lazyMode,
-    settings.numbers,
-    settings.outOfFocusWarning,
-    settings.punctuation,
-    settings.quickEnd,
-    settings.randomTheme,
-    settings.removeFancyTypography,
-    settings.removeZeroWidth,
-    settings.repeatQuotes,
-    settings.replaceControlChars,
-    settings.replaceNewlines,
-    settings.resultDecimals,
-    settings.showAverage,
-    settings.smoothCaret,
-    settings.stopOnError,
-    settings.strictSpace,
-    settings.tapeMode,
-    settings.wordsHistory,
-    settings.capsLockWarning,
-    settings.keymapMode,
+    settings,
     toggleSound,
   ]);
 
@@ -2399,6 +2601,8 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
     settings.blindMode ? "is-blind" : "",
     settings.flipTestColors ? "is-flipped" : "",
     settings.colorfulMode ? "is-colourful" : "",
+    settings.viewMode === "3d" ? "is-3d" : "",
+    duel.room ? "has-rival" : "",
     settings.tapeMode ? "is-tape" : "",
     settings.showAllLines ? "show-all-lines" : "",
     settings.highlightMode === "word" ? "highlight-word" : "",
@@ -2496,6 +2700,21 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
               caps lock
             </span>
           )}
+          <div className="view-switch" role="group" aria-label="Arena view">
+            {VIEW_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={settings.viewMode === option.id ? "is-active" : ""}
+                aria-pressed={settings.viewMode === option.id}
+                onClick={() => applySettings({ viewMode: option.id })}
+                onMouseDown={(event) => event.preventDefault()}
+                title={option.id === "3d" ? "Sculpted 3D arena" : "Drawn 2D arena"}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
           <div className="palette-picker">
             <button
               type="button"
@@ -2563,8 +2782,9 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
                 <span className="arena-live-dot" aria-hidden="true" />
               ) : (
                 <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="m4 20 6-6M7 3l14 14M14 3l7 7M3 10l7 7" />
-                  <path d="m14 3 7 7M3 10l7 7" />
+                  <path d="m4 4 12.5 12.5M20 4 7.5 16.5" />
+                  <path d="m12.8 18.7 5.9-5.9M11.2 18.7l-5.9-5.9" />
+                  <path d="m17 17 3 3M7 17l-3 3" />
                 </svg>
               )}
             </button>
@@ -2586,9 +2806,8 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
                   onMouseDown={(event) => event.preventDefault()}
                 >
                   <span className="menu-glyph" aria-hidden="true">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
-              <path d="M12 2L3 7l9 9 9-9z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-              <circle cx="12" cy="13" r="4" fill="none" stroke="currentColor" strokeWidth="2"/>
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15">
+              <path d="m4 4 13 13M20 4 7 17M13.5 18.5l5-5M10.5 18.5l-5-5M17 17l3 3M7 17l-3 3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </span>
                   <span className="palette-name">duel</span>
@@ -2642,8 +2861,9 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
             title="Settings"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M12 2.8v2.4M12 18.8v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7" />
+              <path d="M4 7h9M19 7h1M4 17h1M11 17h9" />
+              <circle cx="16" cy="7" r="2.6" />
+              <circle cx="8" cy="17" r="2.6" />
             </svg>
           </button>
           <button
@@ -2670,7 +2890,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
           <button
             type="button"
             className="icon-button"
-            onClick={replay}
+            onClick={() => replay()}
             onMouseDown={(event) => event.preventDefault()}
             aria-label="Restart test"
             title="Restart test (tab)"
@@ -2776,6 +2996,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
               )}
               {statPill("acc", `${live.accuracy}%`)}
               {statPill("burst", formatSpeed(live.burst, speedUnit, false))}
+              {statPill("streak", live.streak)}
             </>
           )}
         </div>
@@ -2806,15 +3027,28 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
           <div className="vignette" />
         </div>
 
+        {settings.viewMode === "3d" && (
+          <Arena3D
+            playerRef={fighterRef}
+            rivalRef={opponentFighterRef}
+            layoutRef={layout3dRef}
+            running={status === "running"}
+            rival={Boolean(duel.room)}
+            onUnavailable={dropTo2d}
+          />
+        )}
+
         {duel.room && (
           <div className="fighter-col fighter-col-peer" aria-hidden="true">
-            <Fighter ref={opponentFighterRef} className="fighter-peer" />
+            {settings.viewMode === "2d" && (
+              <Fighter ref={opponentFighterRef} className="fighter-peer" />
+            )}
             <span className="peer-fighter-name">{peerPlayer?.name ?? "opponent"}</span>
           </div>
         )}
 
         <div className="fighter-col fighter-col-player">
-          <Fighter ref={fighterRef} />
+          {settings.viewMode === "2d" && <Fighter ref={fighterRef} />}
         </div>
 
         <div className="arena" ref={arenaRef}>
@@ -2833,7 +3067,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
             }
           >
             <div className="track" ref={trackRef}>
-              {entries.map((entry, index) => {
+              {entries.slice(0, activeIndex + QUEUE_AHEAD).map((entry, index) => {
                 const isActive = index === activeIndex && status !== "finished";
                 const isPast = index < activeIndex || (index === activeIndex && status === "finished");
                 const hue = (index * 47 + 188) % 360;
@@ -2915,15 +3149,12 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
                   );
                 }
                 return (
-                  <span
-                    className={`word ${isPast ? "is-past" : "is-upcoming"}`}
-                    data-ahead={index - activeIndex}
+                  <QueueWord
                     key={`${index}-${entry.word}`}
-                    style={wordColor ? { color: wordColor } : undefined}
-                    aria-hidden="true"
-                  >
-                    {entry.word.split("").map(visibleGlyph).join("")}
-                  </span>
+                    word={entry.word}
+                    ahead={isPast ? 0 : Math.min(4, index - activeIndex)}
+                    color={wordColor}
+                  />
                 );
               })}
             </div>
@@ -3091,22 +3322,6 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
 
               <div className="result-grid">
                 <div>
-                  <span>wpm</span>
-                  <b>{result.wpm}</b>
-                </div>
-                <div>
-                  <span>wps</span>
-                  <b>{result.wps.toFixed(settings.resultDecimals ? 1 : 0)}</b>
-                </div>
-                <div>
-                  <span>cpm</span>
-                  <b>{Math.round(result.cpm)}</b>
-                </div>
-                <div>
-                  <span>cps</span>
-                  <b>{result.cps.toFixed(settings.resultDecimals ? 1 : 0)}</b>
-                </div>
-                <div>
                   <span>accuracy</span>
                   <b>{result.accuracy}%</b>
                 </div>
@@ -3121,23 +3336,58 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
                   <b>{result.consistency}%</b>
                 </div>
                 <div>
-                  <span>characters</span>
-                  <b>
+                  <span>best streak</span>
+                  <b>{result.streak}</b>
+                </div>
+                <div>
+                  <span title="correct / incorrect / extra / missed">characters</span>
+                  <b title="correct / incorrect / extra / missed">
                     {result.correctChars}
-                    <i>/{result.incorrectChars}</i>
+                    <i>
+                      /{result.incorrectChars}/{result.extraChars}/{result.missedChars}
+                    </i>
                   </b>
+                </div>
+                <div>
+                  <span title="clean / wrong">words</span>
+                  <b title="clean / wrong">
+                    {result.correctWords}
+                    <i>/{result.wrongWords}</i>
+                  </b>
+                </div>
+                <div>
+                  <span>time</span>
+                  <b>
+                    {result.elapsed.toFixed(1)}
+                    <i>s</i>
+                  </b>
+                </div>
+                <div>
+                  <span>leaderboard</span>
+                  <b>{submitRank !== null && !result.failed ? `#${submitRank}` : "–"}</b>
                 </div>
               </div>
 
               <p className="result-detail-line">
-                extra <b>{result.extraChars}</b> missed{" "}
-                <b>{result.missedChars}</b> clean words{" "}
-                <b>{result.correctWords}</b> wrong words{" "}
-                <b>{result.wrongWords}</b>{" "}
-                {submitRank !== null && !result.failed && (
-                  <>
-                    leaderboard <b>#{submitRank}</b>
-                  </>
+                <span>
+                  cpm <b>{Math.round(result.cpm)}</b>
+                </span>
+                <span>
+                  cps <b>{result.cps.toFixed(1)}</b>
+                </span>
+                <span>
+                  wps <b>{result.wps.toFixed(1)}</b>
+                </span>
+                {result.missedKeys.length > 0 && (
+                  <span className="missed-keys">
+                    slipped on{" "}
+                    {result.missedKeys.map(({ key, count }) => (
+                      <kbd key={key} title={`missed ${count} times`}>
+                        {key}
+                        {count > 1 && <i>{count}</i>}
+                      </kbd>
+                    ))}
+                  </span>
                 )}
               </p>
 
@@ -3164,31 +3414,25 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
                 </div>
               )}
 
-              {result.failed ? (
-                <p className="best-line is-failed">
-                  {result.correctWords} clean words, {result.wrongWords} missed,{" "}
-                  <b>{result.elapsed.toFixed(1)}</b>s
-                </p>
-              ) : (
-                <p className="best-line">
-                  best{" "}
-                  <b>
-                    {formatSpeed(best || result.wpm, speedUnit, false)}
-                  </b>{" "}
-                  {speedUnitLabel(speedUnit)}, {result.correctWords} clean words,{" "}
-                  {result.wrongWords} missed,{" "}
-                  <b>{result.elapsed.toFixed(1)}</b>s
-                </p>
-              )}
-
-              {settings.showAverage && history.length > 0 && (
-                <p className="average-line">
-                  last {history.length}{" "}
-                  {history.length === 1 ? "run" : "runs"} average{" "}
-                  <b>{formatSpeed(recentAverage, speedUnit, false)}</b>{" "}
-                  {speedUnitLabel(speedUnit)}
-                </p>
-              )}
+              <p className="best-line">
+                {result.repeated ? (
+                  "same text again, so this run is practice and not saved"
+                ) : result.failed ? (
+                  "failed runs are not saved"
+                ) : (
+                  <>
+                    best <b>{formatSpeed(best || result.wpm, speedUnit, false)}</b>
+                    {settings.showAverage && history.length > 1 && (
+                      <>
+                        {" "}
+                        · last {history.length} average{" "}
+                        <b>{formatSpeed(recentAverage, speedUnit, false)}</b>
+                      </>
+                    )}{" "}
+                    {speedUnitLabel(speedUnit)}
+                  </>
+                )}
+              </p>
 
               {settings.wordsHistory && (
                 <div className="words-history" aria-label="Words history">
@@ -3219,7 +3463,7 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
                     replay();
                   }}
                 >
-                  run it back <kbd>enter</kbd>
+                  next run <kbd>enter</kbd>
                 </button>
                 {settings.mode === "custom" ? (
                   <button
@@ -3238,10 +3482,10 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
                     className="button"
                     onClick={(event) => {
                       event.currentTarget.blur();
-                      replay();
+                      replay(true);
                     }}
                   >
-                    new text <kbd>n</kbd>
+                    same text <kbd>r</kbd>
                   </button>
                 )}
               </div>
@@ -3395,8 +3639,21 @@ export default function TypeFight({ initialSeed }: { initialSeed: number }) {
         spellCheck={false}
         tabIndex={-1}
         aria-label="Typing input"
-        value=""
-        onChange={() => {}}
+        autoComplete="off"
+        defaultValue={SOFT_SENTINEL}
+        onFocus={(event) => {
+          event.currentTarget.value = SOFT_SENTINEL;
+          softInputRef.current = SOFT_SENTINEL;
+        }}
+        onPaste={(event) => event.preventDefault()}
+        onInput={(event) => {
+          if (composeLateRef.current) return;
+          readSoftInput(event.currentTarget, false);
+        }}
+        onCompositionEnd={(event) => {
+          readSoftInput(event.currentTarget, composeLateRef.current);
+          composeLateRef.current = false;
+        }}
       />
 
       <div className="screen-reader-only" aria-live="polite">
